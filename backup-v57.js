@@ -28,6 +28,7 @@
   function show(message, options = {}) {
     select('kansei-storage-message').textContent = message;
     select('kansei-storage-status').hidden = !message;
+    select('kansei-storage-status').toggleAttribute('data-pending', Boolean(options.pending));
     select('kansei-storage-retry').hidden = !options.retry;
     select('kansei-storage-recovery-label').hidden = !options.recovery;
     select('kansei-storage-recovery').hidden = !options.recovery;
@@ -423,7 +424,7 @@
     optimisticRaw = raw;
     if (!writing) {
       select('kansei-app').inert = true;
-      show('自動バックアップを作成し、保存しています。');
+      show('自動バックアップを作成し、保存しています。', {pending: true});
       writing = Promise.resolve().then(drain);
       // The original save handlers are synchronous; asynchronous errors are shown by protect().
       writing.catch(() => {});
@@ -492,7 +493,7 @@
   };
 
   (async () => {
-    show('保存データと自動バックアップを確認しています。');
+    show('保存データと自動バックアップを確認しています。', {pending: true});
     try {
       await connectWorker();
       db = await openDB();

@@ -54,6 +54,7 @@
 #annual .v52month{text-align:left;white-space:nowrap;line-height:1.1}#annual .v54elapsed{font-size:.82em;white-space:nowrap}
 #annual .v52arrow{line-height:11px;height:11px;margin:0;padding:0}#annual .v54middle{color:#a83c32;font-weight:bold}
 #kansei-storage-status:not([hidden]){display:block;max-width:620px;margin:14px auto}
+#kansei-storage-status[data-pending]{position:fixed;z-index:4000;top:env(safe-area-inset-top);left:50%;transform:translateX(-50%);width:calc(100% - 20px);pointer-events:none}
 #kansei-storage-status [hidden]{display:none}
 </style></head><body>
 <section id="kansei-storage-status" class="card" aria-label="データ保護" hidden>
