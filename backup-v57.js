@@ -6,6 +6,8 @@
   const schema = 1;
   const key = 'kansei-v01';
   const initializedKey = 'kansei-recovery-build';
+  const appCache = 'kansei-v57-r2';
+  const usageCache = 'kansei-usage';
   const lock = 'kansei-protected-storage';
   const recoveryDB = 'kansei-recovery';
   const storeName = 'data';
@@ -137,13 +139,17 @@
     });
   }
 
-  function readStore(name) {
+  function queryStore(query) {
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(storeName);
-      const request = transaction.objectStore(storeName).get(name);
+      const request = query(transaction.objectStore(storeName));
       transaction.oncomplete = () => resolve(request.result);
       transaction.onabort = transaction.onerror = () => reject(transaction.error);
     });
+  }
+
+  function readStore(name) {
+    return queryStore(store => store.get(name));
   }
 
   function writeStore(entries, discard = []) {
@@ -183,14 +189,20 @@
 
   function recoverable(raw, saved) {
     if (raw === null) return true;
+    let parsed;
     try {
-      const parsed = JSON.parse(raw);
-      // Intact data with an unknown history may be newer, even if it differs from the backup.
-      return object(parsed) && (!has(parsed, 'plan') || !has(parsed, 'records')) &&
-        isPreserved(parsed, parse(saved));
+      parsed = JSON.parse(raw);
     } catch {
       return true;
     }
+    // Intact data with an unknown history may be newer, even if it differs from the backup.
+    return object(parsed) && !valid(raw) && matchesSurvivingFields(parsed, parse(saved));
+  }
+
+  function matchesSurvivingFields(partial, saved) {
+    if (!object(partial)) return same(partial, saved);
+    return object(saved) && Object.keys(partial).every(name =>
+      has(saved, name) && matchesSurvivingFields(partial[name], saved[name]));
   }
 
   async function finalize(meta, record) {
@@ -276,10 +288,32 @@
       }
     }
     if (raw !== null && !valid(raw)) fail('保存データを確認できません。初期化と自動復元を保留しました。');
-    if (raw === null && (meta.build !== null || localStorage.getItem(initializedKey) !== null)) {
-      fail('保存データと復旧用バックアップの両方を確認できません。');
-    }
     return {meta, raw};
+  }
+
+  function usageMarker() {
+    return new URL('.kansei-initialized', registration.scope).href;
+  }
+
+  async function confirmFirstLaunch(meta) {
+    const existingRecords = await queryStore(store => store.getAllKeys());
+    // A verified null snapshot may remain after the first startup was interrupted.
+    const emptyUpdate = meta.update?.hash === null ? meta.update.id : null;
+    const indexedHistory = existingRecords.some(name => name !== 'meta' && name !== emptyUpdate);
+    if (localStorage.getItem(initializedKey) !== null || meta.build !== null ||
+      meta.lastUpdateBackup || indexedHistory || await caches.match(usageMarker())) {
+      fail('以前の利用履歴がありますが、保存データと復旧用バックアップを確認できません。');
+    }
+
+    const index = new URL('index.html', registration.scope).href;
+    for (const name of await caches.keys()) {
+      if (name === appCache || !/^kansei-v\d+(?:-|$)/.test(name)) continue;
+      const cache = await caches.open(name);
+      if (await cache.match(index) || await cache.match(registration.scope)) {
+        fail('旧版の利用履歴がありますが、保存データを確認できません。手動バックアップからの復元を確認してください。');
+      }
+    }
+    return true;
   }
 
   async function pinUpdate(meta, raw) {
@@ -351,11 +385,12 @@
     if (previous.update) await verified(previous.update.id, previous.update.hash);
     const recovered = await recover(previous, currentRaw());
     const {raw} = recovered;
+    const firstLaunch = raw === null && await confirmFirstLaunch(recovered.meta);
     const meta = await pinUpdate(recovered.meta, raw);
     await checkWorkers(registration);
     if (currentRaw() !== raw) fail('確認中に保存データが変更されました。');
 
-    startup = {raw, complete: false};
+    startup = {raw, firstLaunch, complete: false};
     const source = select('kansei-app-source');
     const script = document.createElement('script');
     script.textContent = source.textContent;
@@ -376,12 +411,17 @@
     }
     // Evidence of prior use if the data key and IndexedDB are removed independently.
     try { localStorage.setItem(initializedKey, String(build)); } catch {}
-    // This is the prior release's cache for this app. Never remove it while an update is pending.
-    if (typeof caches !== 'undefined') caches.delete('kansei-v56-base30').catch(() => {});
+    try {
+      const cache = await caches.open(usageCache);
+      await cache.put(usageMarker(), new Response(String(build)));
+      // Keep legacy evidence if recording the new marker fails.
+      await caches.delete('kansei-v56-base30');
+    } catch {}
     expectedRaw = staged.raw;
     running = true;
     select('kansei-app').inert = false;
     show(notice);
+    if (firstLaunch) staged.showGuide?.();
   }
 
   function protect(error, starting = false) {
@@ -444,8 +484,12 @@
       else if (startup) startup.raw = raw;
       else queue(raw);
     },
-    finishStartup() {
+    isFirstLaunch() {
+      return startup.firstLaunch;
+    },
+    finishStartup(showGuide) {
       startup.complete = true;
+      startup.showGuide = showGuide;
     },
     async beginManual() {
       if (writing) await writing;
