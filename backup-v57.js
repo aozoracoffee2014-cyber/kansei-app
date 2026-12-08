@@ -6,7 +6,7 @@
   const schema = 1;
   const key = 'kansei-v01';
   const initializedKey = 'kansei-recovery-build';
-  const appCache = 'kansei-v57-r2';
+  const appCache = 'kansei-v57-r3';
   const usageCache = 'kansei-usage';
   const lock = 'kansei-protected-storage';
   const recoveryDB = 'kansei-recovery';
@@ -26,6 +26,7 @@
   let running = false;
   let protectedMode = false;
   let notice = '';
+  let emptyStartAvailable = false;
 
   function show(message, options = {}) {
     select('kansei-storage-message').textContent = message;
@@ -34,6 +35,7 @@
     select('kansei-storage-retry').hidden = !options.retry;
     select('kansei-storage-recovery-label').hidden = !options.recovery;
     select('kansei-storage-recovery').hidden = !options.recovery;
+    select('kansei-storage-empty').hidden = !options.emptyStart;
   }
 
   function fail(message) {
@@ -295,7 +297,7 @@
     return new URL('.kansei-initialized', registration.scope).href;
   }
 
-  async function confirmFirstLaunch(meta) {
+  async function confirmFirstLaunch(meta, confirmedEmpty) {
     const existingRecords = await queryStore(store => store.getAllKeys());
     // A verified null snapshot may remain after the first startup was interrupted.
     const emptyUpdate = meta.update?.hash === null ? meta.update.id : null;
@@ -304,13 +306,15 @@
       meta.lastUpdateBackup || indexedHistory || await caches.match(usageMarker())) {
       fail('以前の利用履歴がありますが、保存データと復旧用バックアップを確認できません。');
     }
+    if (confirmedEmpty) return true;
 
     const index = new URL('index.html', registration.scope).href;
     for (const name of await caches.keys()) {
       if (name === appCache || !/^kansei-v\d+(?:-|$)/.test(name)) continue;
       const cache = await caches.open(name);
       if (await cache.match(index) || await cache.match(registration.scope)) {
-        fail('旧版の利用履歴がありますが、保存データを確認できません。手動バックアップからの復元を確認してください。');
+        emptyStartAvailable = true;
+        fail('旧版の表示用ファイルが残っていますが、この画面に保存データはありません。JSONから復元するか、空の状態で開始できます。');
       }
     }
     return true;
@@ -334,9 +338,9 @@
     return staged;
   }
 
-  navigator.serviceWorker?.addEventListener('message', event => {
+  function answerWorker(event) {
     if (event.data?.type === 'KANSEI_CLIENT_VERSION') event.ports[0]?.postMessage({version: build});
-  });
+  }
 
   function messageWorker(worker) {
     return new Promise(resolve => {
@@ -362,14 +366,16 @@
 
   let registration;
   async function connectWorker() {
-    if (!navigator.serviceWorker || !navigator.locks || !crypto.subtle) {
-      fail('この環境では安全な自動バックアップを利用できません。');
+    if (!isSecureContext || !navigator.serviceWorker || !navigator.locks || !crypto.subtle || !window.indexedDB) {
+      fail('このブラウザーでは安全な保存に必要な機能を利用できません。iPhoneのSafariで公開URLを開き直してください。');
     }
-    registration = await navigator.serviceWorker.register('./sw.js');
+    const worker = navigator.serviceWorker;
+    worker.addEventListener('message', answerWorker);
+    registration = await worker.register('./sw.js');
     let timer;
     try {
       await Promise.race([
-        navigator.serviceWorker.ready,
+        worker.ready,
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('更新の準備ができませんでした。')), 10000);
         })
@@ -377,15 +383,29 @@
     } finally {
       clearTimeout(timer);
     }
+    // Some browsers announce an active registration before attaching this document.
+    // Give a newly installed worker's clients.claim() time to attach on a first visit.
+    if (!worker.controller) {
+      await new Promise(resolve => {
+        const finish = () => {
+          clearTimeout(wait);
+          worker.removeEventListener('controllerchange', finish);
+          resolve();
+        };
+        const wait = setTimeout(finish, 1500);
+        worker.addEventListener('controllerchange', finish);
+        if (worker.controller) finish();
+      });
+    }
     await checkWorkers(registration);
   }
 
-  async function runStartup() {
+  async function runStartup(confirmedEmpty = false) {
     const previous = await getMeta();
     if (previous.update) await verified(previous.update.id, previous.update.hash);
     const recovered = await recover(previous, currentRaw());
     const {raw} = recovered;
-    const firstLaunch = raw === null && await confirmFirstLaunch(recovered.meta);
+    const firstLaunch = raw === null && await confirmFirstLaunch(recovered.meta, confirmedEmpty);
     const meta = await pinUpdate(recovered.meta, raw);
     await checkWorkers(registration);
     if (currentRaw() !== raw) fail('確認中に保存データが変更されました。');
@@ -429,7 +449,7 @@
     const detail = error?.message || '端末の空き容量や保存設定を確認してください。';
     show((starting ? 'バックアップ・復元の確認が完了せず、起動を保留しました。' :
       '自動バックアップまたは保存に失敗しました。未保存の変更は書き出しで保護できます。') +
-      ' ' + detail, {retry: true, recovery: starting});
+      ' ' + detail, {retry: true, recovery: starting && !!db, emptyStart: starting && emptyStartAvailable && !!db});
   }
 
   async function drain() {
@@ -510,6 +530,21 @@
   };
 
   select('kansei-storage-retry').onclick = () => location.reload();
+  select('kansei-storage-empty').onclick = async () => {
+    if (!emptyStartAvailable || !confirm('この保存領域にデータがない状態から開始しますか？ JSONを後から復元できます。')) return;
+    emptyStartAvailable = false;
+    try {
+      await navigator.locks.request(lock, async () => {
+        await checkWorkers(registration);
+        // Recheck all evidence under the same lock used for writes.
+        if (currentRaw() !== null) fail('別の画面で保存データが見つかりました。再試行してください。');
+        protectedMode = false;
+        await runStartup(true);
+      });
+    } catch (error) {
+      protect(error, true);
+    }
+  };
   select('kansei-storage-recovery').onchange = async event => {
     const input = event.target;
     const [file] = input.files;
@@ -541,7 +576,7 @@
     try {
       await connectWorker();
       db = await openDB();
-      await navigator.locks.request(lock, runStartup);
+      await navigator.locks.request(lock, () => runStartup());
     } catch (error) {
       protect(error, true);
     }
