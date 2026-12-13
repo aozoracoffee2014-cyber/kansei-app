@@ -1,5 +1,5 @@
-const APP_VERSION = 57;
-const CACHE = 'kansei-v57-r3';
+const APP_VERSION = 58;
+const CACHE = 'kansei-v58-rc2';
 const SCOPE = new URL(self.registration.scope);
 const INDEX = new URL('index.html', SCOPE);
 const ASSETS = [
