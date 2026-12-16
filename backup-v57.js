@@ -1,12 +1,12 @@
 (() => {
   'use strict';
 
-  const build = 58;
+  const build = 59;
   const release = '0.2';
   const schema = 1;
   const key = 'kansei-v01';
   const initializedKey = 'kansei-recovery-build';
-  const appCache = 'kansei-v58-rc2';
+  const appCache = 'kansei-v59-plan-save-r1';
   const usageCache = 'kansei-usage';
   const lock = 'kansei-protected-storage';
   const recoveryDB = 'kansei-recovery';
